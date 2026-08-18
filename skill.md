@@ -524,24 +524,47 @@ fetch logs, from:now()-7d
 | fields technology, total, pct, viewLink
 ```
 
-**`filterExpr` lookup — filter bar syntax, not DQL** (`=` not `==`, `contains` not `matchesPhrase`):
+**Deeplink format — version 0 DQL query (not `filterFieldQuery`):**
 
-| Technology | filterExpr |
+Use the version 0 hash-fragment format with a full DQL query. This supports all DQL operators (`matchesPhrase`, `isNotNull`, `isNull`, `OR`, `NOT in`, etc.) and avoids the filter bar's `=`-only limitation.
+
+```dql
+| fieldsAdd encodedJson = encodeUrl(concat("{\"version\":0,\"data\":{\"queryConfig\":{\"query\":\"fetch logs | filter ", filterExpr, "\"},\"showDqlEditor\":true}}"))
+| fieldsAdd encodedJson = replaceString(encodedJson, "+", "%20")
+| fieldsAdd viewLink = if(filterExpr != "", concat("[View in Logs](https://TENANT/ui/apps/dynatrace.logs/#", encodedJson, ")"), else: "")
+```
+
+**`\\\"` produces `\"` in DQL output.** DQL supports `\\` as a literal backslash escape. Use `\\\"` in a DQL string wherever you need a JSON-escaped quote inside the filterExpr value:
+```dql
+"matchesPhrase(log.source, \\\"wls_\\\")"
+// DQL string value: matchesPhrase(log.source, \"wls_\")
+// Embeds cleanly in JSON: {"query":"... | filter matchesPhrase(log.source, \"wls_\")"}
+```
+
+**filterExpr conditions must match the technology classification conditions exactly.** The `fieldsAdd technology` if-chain and the `fieldsAdd filterExpr` if-chain must use identical filter logic for each technology. If they differ, the row count in the table will not match the count returned by the Logs Explorer link, which breaks the customer experience. Even if the condition is slightly imprecise, it should be *consistently* imprecise in both places.
+
+**Catch-all branches must be made explicit.** The `else: if(isNotNull(dt.da.source), "Azure (Unclassified)", ...)` pattern is an implicit catch-all — its actual condition is "none of the previous Azure branches matched," which relies on ordering. The filterExpr cannot express that ordering dependency, so the catch-all must be rewritten as an explicit condition:
+- `isNotNull(dt.da.source)` → `isNotNull(dt.da.source) AND isNull(log.source)` (Azure records with no named `log.source` tag)
+- Apply the same explicit rewrite to ANY catch-all branch before writing the filterExpr for it.
+
+**DQL null semantics — do not use `NOT (field == value OR ...)`** for records that may have a null field. `NOT (null == "X")` evaluates to null (not true) in DQL, so records with a null field are silently excluded. Use `isNull(field)` or `NOT in(field, {...})` instead, and test the link count against the table count to verify they match.
+
+| Technology pattern | filterExpr |
 |---|---|
-| Extension-based | `dt.extension.name = com.dynatrace.extension.{name}` |
-| Azure (specific log type) | `log.source = {LogTypeName}` |
-| Azure (catch-all) | `dt.da.source exists` |
-| OneAgent named (no spaces) | `log.source = {value}` |
-| OneAgent file path pattern | `log.source contains {fragment}` |
-| OneAgent by process group | `dt.process_group.detected_name contains {fragment}` |
+| Extension-based | `dt.extension.name == \\\"com.dynatrace.extension.{name}\\\"` |
+| Azure named log type | `isNotNull(dt.da.source) AND (log.source == \\\"LogTypeName\\\" OR ...)` |
+| Azure unclassified (catch-all) | `isNotNull(dt.da.source) AND isNull(log.source)` |
+| OneAgent log.source (any value, with or without spaces) | `log.source == \\\"exact value\\\"` or `matchesPhrase(log.source, \\\"fragment\\\")` |
+| OneAgent by process group | `matchesPhrase(dt.process_group.detected_name, \\\"fragment\\\")` |
+| Multiple conditions | `condition1 OR condition2 OR ...` |
 
 **Do not add a `% of total` column.** DQL rejects `sum(total)` in `fieldsAdd` (`PARAMETER_MUST_NOT_BE_AN_AGGREGATION`), and the `lookup` workaround (broadcast join on a constant key) introduces a second independent `fetch logs` scan that may hit the scan limit at a different point than the main query, making the percentages inaccurate. The table sorted descending by `total` already conveys relative scale.
 
 **`viewLink` column** — set `"isMarkdown": true` in `visualizationSettings.tableSettings.columns.viewLink` so Dynatrace renders the markdown link as a clickable hyperlink. Alternatively, the user can toggle the column type to Markdown in the UI.
 
-**DQL string quoting:** DQL does not allow single quotes. Use double quotes for all strings; embed literal `"` inside a double-quoted string as `\"`. The JSON payload in `concat()` must therefore use `\"` for every JSON key and string value:
+**DQL string quoting:** DQL does not allow single quotes. Use double quotes for all strings; embed literal `"` as `\"`, and embed `\"` (JSON-escaped quote, needed inside filterExpr) as `\\\"`. The JSON payload in `concat()` uses `\"` for every JSON key and string delimiter:
 ```dql
-concat("{\"version\":2,\"analysisMode\":\"logs\",\"showDqlEditor\":false,\"filterFieldQuery\":\"", filterExpr, "\"}")
+concat("{\"version\":0,\"data\":{\"queryConfig\":{\"query\":\"fetch logs | filter ", filterExpr, "\"},\"showDqlEditor\":true}}")
 ```
 
 **`if()` always requires `else:` as a named parameter** — even for the simple two-branch form:
