@@ -81,7 +81,7 @@ OneAgent reads log files directly from the host filesystem and forwards them. Th
 ```dql
 fetch logs, from:now() - Nd
 | filter dt.openpipeline.source == "<value from Step 1.0>"
-| summarize count(), by: {log.source, dt.process_group.detected_name, dt.ingest.format}
+| summarize count(), by: {log.source, dt.process_group.detected_name, dt.ingest.format, dt.smartscape_source.type, dt.source_entity, dt.source_entity_type}
 | sort `count()` desc
 | limit 200
 ```
@@ -104,7 +104,10 @@ fetch logs, from:now() - Nd
         `dt.da.aws.log_group`,
         `dt.da.aws.log_stream`,
         `dt.da.azure.event_hub_namespace.id`,
-        `dt.da.azure.event_hub.location`
+        `dt.da.azure.event_hub.location`,
+        dt.smartscape_source.type,
+        dt.source_entity,
+        dt.source_entity_type
     }
 | sort `count()` desc
 | limit 200
@@ -219,21 +222,56 @@ If any query is truncated by a scan limit warning, note it in the output.
 
 ### Step 2 — Classify technologies
 
-Classification works differently per ingestion path. Apply in order:
+#### Universal supplemental fields
+
+Three fields carry entity-type information independently of ingestion path. **Always include them in every summarize query** (add them to the `by:` key alongside `log.source`, `dt.extension.name`, etc.) and **check them at every classification step** before falling back to "Unclassified":
+
+| Field | What it contains | When it helps |
+|---|---|---|
+| `dt.smartscape_source.type` | Dynatrace entity type of the source resource (e.g. `AZURE_MICROSOFT_INSIGHTS_COMPONENTS`, `AZURE_MICROSOFT_WEB_SITES`) | When `log.source` is null or generic — Dynatrace may have identified the resource type independently |
+| `dt.source_entity` | Entity ID of the monitored source entity (e.g. `SERVICE-XXXX`, `HOST-XXXX`) | Cross-reference against the entity model to resolve technology when other fields are absent |
+| `dt.source_entity_type` | Entity type string of the source entity | Use as a classification signal directly — a known entity type often implies the technology |
+
+When all three are null for a record group, fall back to path-specific fields (`log.source`, `dt.da.*`, etc.).
+
+**Run this discovery query early** (before or alongside path-specific queries) to see which values appear in the tenant:
+
+```dql
+fetch logs, from:now() - Nd
+| summarize count(), by: {dt.smartscape_source.type, dt.source_entity_type, dt.openpipeline.source}
+| sort `count()` desc
+| limit 50
+```
+
+Any non-null value in these columns is a classification signal — look it up or match it against known patterns.
+
+---
+
+#### Path-specific classification
+
+Apply in order:
 
 **1. OTLP sources (Path E)** — use `service.name` directly as the technology name. If `otel.scope.name` adds useful detail (e.g. a library or component name), include it as a sub-label. No further parsing needed.
 
-**2. Extension sources (Path C)** — use `dt.extension.name` to identify the technology (e.g. `com.dynatrace.extension.sql-oracle` → Oracle Database, `com.dynatrace.extension.active-directory-python` → Active Directory). No further parsing needed.
+**2. Extension sources (Path C)** — use `dt.extension.name` to identify the technology (e.g. `com.dynatrace.extension.sql-oracle` → Oracle Database, `com.dynatrace.extension.active-directory-python` → Active Directory). `dt.extension.name` is not guaranteed to be populated on all extension-generated records — `dt.openpipeline.source` (format: `extension:<extension-id>`) is the reliable field. Derive a helper field that reads both without overwriting either:
+```dql
+| fieldsAdd _ext = if(isNotNull(dt.extension.name), dt.extension.name, else: if(contains(dt.openpipeline.source, "extension:"), replaceString(dt.openpipeline.source, "extension:", ""), else: null))
+```
+Use `_ext` in all extension classification conditions. For filterExpr, use `dt.openpipeline.source == \"extension:<id>\"` — it reliably matches all records for that extension regardless of whether `dt.extension.name` is populated.
 
 **3. Cloud-to-cloud sources (Path B)** — use the `dt.da.*` fields as primary identifiers, in this priority:
 - `dt.da.aws.log_group` → the CloudWatch log group name; look it up against known AWS log group naming patterns (`/aws/lambda/`, `/aws/rds/`, VPC flow logs, etc.)
 - `dt.da.azure.event_hub_namespace.id` + `log.source` → combine the Event Hub namespace with the descriptive `log.source` label (e.g. `AppServiceHTTPLogs`, `ApplicationGatewayFirewallLog`)
 - `dt.da.aws.s3.bucket.name` → S3-sourced logs; use bucket name conventions to infer technology
+- **`dt.smartscape_source.type`** (universal field) → when `log.source` is null, check this first before marking as unclassified. Known Azure mappings: `AZURE_MICROSOFT_INSIGHTS_COMPONENTS` → Azure Application Insights; `AZURE_MICROSOFT_WEB_SITES` → Azure Web Sites.
 - `dt.da.source` alone → use the source label to identify the cloud platform and integration type
 
-**4. Generic API ingest sources (Path F)** — use `log.source` if set, then `dt.ingest.origin`, then `dt.process_group.detected_name`. If none yield a confident match, mark as `(Unclassified — API ingest)` for human review.
+  Each distinct `dt.smartscape_source.type` value under a catch-all condition becomes its own named technology row, with its own filterExpr. The residual (where the type is also null or unrecognized) becomes the true catch-all (e.g. "Azure (Unclassified)") and its filterExpr must use `isNull(log.source)` explicitly — see the null semantics note in the filterExpr section.
 
-**5. File-tailed sources (Path A)** — classify using the following sub-steps:
+**4. Generic API ingest sources (Path F)** — use `log.source` if set, then `dt.ingest.origin`, then `dt.process_group.detected_name`, then `dt.source_entity_type` (universal field). If none yield a confident match, mark as `(Unclassified — API ingest)` for human review.
+
+**5. File-tailed sources (Path A)** — classify using the following sub-steps in order:
+  - **Universal entity fields first**: check `dt.smartscape_source.type`, `dt.source_entity_type`, `dt.source_entity` — if any identify the technology conclusively, use them. They may resolve ambiguous log paths without further parsing.
   - **Named non-path sources**: if `log.source` is a descriptive label rather than a file path (e.g. `Journald`, `Windows Security Log`), look it up against known OS and platform event source names.
   - **Process group context**: if `dt.process_group.detected_name` is populated, use it to confirm the technology (e.g. "Oracle WebLogic" alongside a log path confirms WebLogic).
   - **File path parsing**: extract signals from directory names and filenames:
@@ -511,18 +549,20 @@ Set `"showInput": false`, `"visualization": "table"`. This single DQL section re
 
 ```dql
 fetch logs, from:now()-7d
-| summarize count = count(), by: {dt.extension.name, dt.da.source, log.source, dt.process_group.detected_name}
+| summarize count = count(), by: {dt.extension.name, dt.da.source, log.source, dt.process_group.detected_name, dt.smartscape_source.type, dt.source_entity, dt.source_entity_type, dt.openpipeline.source}
 | fieldsAdd technology = if(<conditions — same priority order as Step 2>, ...)
-| summarize total = sum(count), by: technology
-| fieldsAdd grand_total = sum(total)
-| fieldsAdd pct = round(total * 100.0 / grand_total, 1)
+| fieldsAdd ingestPath = dt.openpipeline.source
+| summarize total = sum(count), by: {technology, ingestPath}
 | sort total desc
-| limit 30
-| fieldsAdd filterExpr = if(technology == "SQL Server", "dt.extension.name = com.dynatrace.extension.sql-server", else: ...)
-| fieldsAdd encodedJson = encodeUrl(concat('{"version":2,"analysisMode":"logs","showDqlEditor":false,"filterFieldQuery":"', filterExpr, '"}'))
-| fieldsAdd viewLink = if(filterExpr != "", concat("[→]({TENANT}/ui/apps/dynatrace.logs/#", encodedJson, ")"), "")
-| fields technology, total, pct, viewLink
+| limit 40
+| fieldsAdd filterExpr = if(technology == "SQL Server", "dt.extension.name == \\\"com.dynatrace.extension.sql-server\\\"", else: ...)
+| fieldsAdd encodedJson = encodeUrl(concat("{\"version\":0,\"data\":{\"queryConfig\":{\"query\":\"fetch logs | filter ", filterExpr, "\"},\"showDqlEditor\":true}}"))
+| fieldsAdd encodedJson = replaceString(encodedJson, "+", "%20")
+| fieldsAdd viewLink = if(filterExpr != "", concat("[View in Logs]({TENANT}/ui/apps/dynatrace.logs/#", encodedJson, ")"), else: "")
+| fields technology, ingestPath, total, viewLink
 ```
+
+**`ingestPath` is the exact `dt.openpipeline.source` value** — no mapping or label substitution. This shows the actual ingestion pipeline (e.g. `oneagent`, `extension:com.dynatrace.extension.sql-server`, a cloud integration identifier) without any interpretation. Compute it before the second `summarize` and include it in the `by:` key so it survives the aggregation. Since `dt.openpipeline.source` is already in the first `summarize by:`, it is available as a field at this point — `fieldsAdd ingestPath = dt.openpipeline.source` simply aliases it for the output column name.
 
 **Deeplink format — version 0 DQL query (not `filterFieldQuery`):**
 
@@ -551,7 +591,7 @@ Use the version 0 hash-fragment format with a full DQL query. This supports all 
 
 | Technology pattern | filterExpr |
 |---|---|
-| Extension-based | `dt.extension.name == \\\"com.dynatrace.extension.{name}\\\"` |
+| Extension-based | `dt.openpipeline.source == \\\"extension:com.dynatrace.extension.{name}\\\"` |
 | Azure named log type | `isNotNull(dt.da.source) AND (log.source == \\\"LogTypeName\\\" OR ...)` |
 | Azure unclassified (catch-all) | `isNotNull(dt.da.source) AND isNull(log.source)` |
 | OneAgent log.source (any value, with or without spaces) | `log.source == \\\"exact value\\\"` or `matchesPhrase(log.source, \\\"fragment\\\")` |
@@ -560,7 +600,35 @@ Use the version 0 hash-fragment format with a full DQL query. This supports all 
 
 **Do not add a `% of total` column.** DQL rejects `sum(total)` in `fieldsAdd` (`PARAMETER_MUST_NOT_BE_AN_AGGREGATION`), and the `lookup` workaround (broadcast join on a constant key) introduces a second independent `fetch logs` scan that may hit the scan limit at a different point than the main query, making the percentages inaccurate. The table sorted descending by `total` already conveys relative scale.
 
-**`viewLink` column** — set `"isMarkdown": true` in `visualizationSettings.tableSettings.columns.viewLink` so Dynatrace renders the markdown link as a clickable hyperlink. Alternatively, the user can toggle the column type to Markdown in the UI.
+**`visualizationSettings` for the technology table** — use this exact structure. The `table.columnTypeOverrides` block marks `viewLink` as a markdown column (renders clickable links). The `unitsOverrides` block enables thousands-separator formatting on `total`.
+
+```json
+"visualizationSettings": {
+  "autoSelectVisualization": false,
+  "chartSettings": {},
+  "table": {
+    "columnTypeOverrides": [
+      {"disableRemoval": false, "fields": ["viewLink"], "id": 8290397.6, "value": "markdown"}
+    ],
+    "rowDensity": "default"
+  },
+  "unitsOverrides": [
+    {
+      "identifier": "total",
+      "unitCategory": "unspecified",
+      "baseUnit": "none",
+      "displayUnit": null,
+      "decimals": null,
+      "suffix": "",
+      "delimiter": true,
+      "cascade": null,
+      "added": 1787075188414
+    }
+  ]
+}
+```
+
+**Column display names cannot be set via JSON** — there is no valid `visualizationSettings` property for column header renaming in Dynatrace Notebooks. After importing, rename columns manually: right-click each column header → Rename. Suggested names: `technology` → Technology, `ingestPath` → Collection Method, `total` → Log Records (7d), `viewLink` → Explore.
 
 **DQL string quoting:** DQL does not allow single quotes. Use double quotes for all strings; embed literal `"` as `\"`, and embed `\"` (JSON-escaped quote, needed inside filterExpr) as `\\\"`. The JSON payload in `concat()` uses `\"` for every JSON key and string delimiter:
 ```dql
