@@ -4,11 +4,11 @@ Audit a Dynatrace tenant's log collection. Produces two distinct outputs:
 
 **a) `log-sources.md`** — an offline inventory document for internal/analyst use: all technologies sending logs, all dashboards, which dashboards use log data, and coverage gaps/opportunities.
 
-**b) Logs Showcase Launchpad** — customer-facing uploadable Dynatrace Launchpad (json). Shows what the customer can already see in Dynatrace. No gaps, no missing coverage — a positive showcase of what is working.
+**b) `logs-inventory-notebook.json`** — customer-facing Dynatrace Notebook. Shows what the customer can already see in Dynatrace using a mix of narrative markdown and live DQL sections. No gaps, no missing coverage — a positive showcase of what is working.
 
 ## Trigger
 
-Use when the user invokes `/dt-log-source-audit` or asks to audit log sources, find what logs are being collected, or produce a log coverage summary or launchpad section.
+Use when the user invokes `/dt-log-source-audit` or asks to audit log sources, find what logs are being collected, or produce a log coverage summary or notebook.
 
 ## Arguments
 
@@ -158,7 +158,7 @@ The `service_id` column (from `takeFirst(dt.entity.service)`) gives the Dynatrac
 For sources where `has_service = 0` but `has_trace > 0`, no service entity ID is available. Link to the Logs app filtered by the specific `log.source` value instead:
 
 ```
-{TENANT}/ui/apps/dynatrace.logs/explorer?query=log.source%3D%22{ENCODED_LOG_SOURCE}%22
+{TENANT}/ui/apps/dynatrace.logs/#{URL-encoded JSON: {"version":2,"analysisMode":"logs","showDqlEditor":false,"filterFieldQuery":"log.source = \"{LOG_SOURCE}\""}}
 ```
 
 ---
@@ -300,7 +300,7 @@ Then classify each detector by its relationship to log data using the following 
 
 3. **Log-adjacent**: the detector fires on a host, process group, or service that appears in the log source inventory from Step 1 by entity match (not by metric prefix). When the problem fires, the logs are already there on the same entity.
 
-4. **No log connection**: no match on any of the above. Include in the raw inventory (`log-sources.md`) but exclude from the launchpad output.
+4. **No log connection**: no match on any of the above. Include in the raw inventory (`log-sources.md`) but exclude from the notebook output.
 
 The OpenPipeline summary (from the Step 1 discovery query results) is the key artifact for check 2 — the distinct `extension:*` values in `dt.openpipeline.source` are the set of extensions actively shipping logs, and any detector whose metric key matches one of those extension IDs is implicitly connected to log data through the extension pipeline.
 
@@ -427,289 +427,226 @@ Grouped by category. Note these may be metric-only or not yet onboarded to log s
 
 ---
 
-## Output B — `launchpad-showcase.json` (customer-facing)
+## Output B — `logs-inventory-notebook.json` (customer-facing)
 
-Write a JSON file named `launchpad-showcase.json` in the current directory. This file can be uploaded directly to a Dynatrace Launchpad using the **Upload** option in the Launchpad UI.
+Write a JSON file named `logs-inventory-notebook.json` in the current directory. Upload it to the Dynatrace Notebooks app via **New notebook → Import**. Use the Documents API (`POST /platform/document/v1/documents`) to push it programmatically if preferred.
 
 The audience is a **prospective customer who has just run a POC with Dynatrace**. This is a showcase of what is working. **Do not mention gaps, missing dashboards, or coverage opportunities.** Those belong in the offline document.
 
 ### JSON structure
 
-The file must conform to this top-level shape:
+Notebooks use schema version `"7"`. Every section requires a unique UUID.
 
 ```json
 {
-  "schemaVersion": 2,
-  "background": "default",
-  "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-  "containerList": {
-    "containers": [
-      {
-        "blocks": [ ...blocks... ],
-        "horizontalLayoutWeight": 1
-      }
-    ]
+  "version": "7",
+  "defaultTimeframe": {"from": "now()-7d", "to": "now()"},
+  "defaultSegments": [],
+  "sections": [ ...sections... ]
+}
+```
+
+There are two section types:
+
+**Markdown section:**
+```json
+{
+  "id": "<uuid>",
+  "type": "markdown",
+  "markdown": "<markdown string>"
+}
+```
+
+**DQL section:**
+```json
+{
+  "id": "<uuid>",
+  "type": "dql",
+  "title": "Section title",
+  "showTitle": true,
+  "showInput": false,
+  "drilldownPath": [],
+  "filterSegments": [],
+  "previousFilterSegments": [],
+  "state": {
+    "input": {
+      "timeframe": {"from": "now()-7d", "to": "now()"},
+      "value": "<dql query>"
+    },
+    "visualizationSettings": {
+      "autoSelectVisualization": false,
+      "chartSettings": {}
+    },
+    "querySettings": {
+      "maxResultRecords": 1000,
+      "defaultScanLimitGbytes": 500,
+      "maxResultMegaBytes": 1,
+      "defaultSamplingRatio": 10,
+      "enableSampling": false
+    },
+    "visualization": "<viz type>",
+    "davis": {"includeLogs": true, "davisVisualization": {"isAvailable": true}}
   }
 }
 ```
 
-The `icon` field is required and must be a `data:image/*;base64,...` URI — an empty string or missing field will fail validation. The value above is a 1×1 transparent PNG placeholder that satisfies the validator. If the tenant already has a launchpad, you can fetch its icon value from the Documents API and reuse it instead.
+- `"showInput": false` — hides the query pane for a clean presentation view
+- `"visualization"` — `"table"` for live data grids, `"pieChart"` for proportional breakdown
+- `"autoSelectVisualization": false` — locks the chosen visualization; `true` lets Dynatrace choose
 
-Every block and every item inside `links` content arrays requires a unique `id` field — generate a random UUID (v4) for each. Use `python3 -c "import uuid; print(uuid.uuid4())"` or equivalent.
-
----
-
-### Block 1 — `markdown`: Log Intelligence intro
-
-```json
-{
-  "id": "<uuid>",
-  "type": "markdown",
-  "properties": { "expanded": true },
-  "content": "<markdown string>"
-}
-```
-
-The `content` value is a single markdown string (use `\n` for newlines within the JSON string). It should contain:
-
-- A `##` heading: **Log Intelligence: What Dynatrace Sees in Your Environment**
-- 2–3 sentences: Dynatrace is actively collecting logs from N distinct technologies in this tenant. All logs land in Grail — the same store as metrics, traces, and events — making cross-signal correlation available out of the box.
-- A markdown table: **Technology** | **Log Volume ({N}d)** | **Ingestion path**
-  - One row per technology (not per log source file); aggregate counts across all paths for that technology
-  - Sort by volume descending; round large numbers ("51M", "4.6M", "118K")
-  - Ingestion path values: "Extension", "OneAgent", "Cloud (AWS)", "Cloud (Azure)", "OTLP", or "Log Ingest API"
-  - Omit "Log Ingest API" rows unless the source can be attributed to a named technology
-- One closing sentence about Grail cross-signal correlation.
-
-Tone: matter-of-fact, technically credible. Avoid marketing superlatives.
 
 ---
 
-### Block 1b — `markdown`: Section heading
+### Section 1 — `markdown`: Log Intelligence intro
 
-```json
-{
-  "id": "<uuid>",
-  "type": "markdown",
-  "properties": { "expanded": true },
-  "content": "## Log-Powered Dashboards"
-}
+The `##` heading and 2–3 sentence intro paragraph only. **No static table** — the table is produced dynamically by the DQL section that follows.
+
+---
+
+### Section 2 — `dql`: Technology table with volume, %, and Logs Explorer links
+
+Set `"showInput": false`, `"visualization": "table"`. This single DQL section replaces the old static markdown table.
+
+**Performance pattern — aggregate first, classify second.** Raw log records can exceed scan limits; grouping by key fields first reduces the working set from millions of records to hundreds of rows before the classification `if` chain runs:
+
+```dql
+fetch logs, from:now()-7d
+| summarize count = count(), by: {dt.extension.name, dt.da.source, log.source, dt.process_group.detected_name}
+| fieldsAdd technology = if(<conditions — same priority order as Step 2>, ...)
+| summarize total = sum(count), by: technology
+| fieldsAdd grand_total = sum(total)
+| fieldsAdd pct = round(total * 100.0 / grand_total, 1)
+| sort total desc
+| limit 30
+| fieldsAdd filterExpr = if(technology == "SQL Server", "dt.extension.name = com.dynatrace.extension.sql-server", else: ...)
+| fieldsAdd encodedJson = encodeUrl(concat('{"version":2,"analysisMode":"logs","showDqlEditor":false,"filterFieldQuery":"', filterExpr, '"}'))
+| fieldsAdd viewLink = if(filterExpr != "", concat("[→]({TENANT}/ui/apps/dynatrace.logs/#", encodedJson, ")"), "")
+| fields technology, total, pct, viewLink
+```
+
+**`filterExpr` lookup — filter bar syntax, not DQL** (`=` not `==`, `contains` not `matchesPhrase`):
+
+| Technology | filterExpr |
+|---|---|
+| Extension-based | `dt.extension.name = com.dynatrace.extension.{name}` |
+| Azure (specific log type) | `log.source = {LogTypeName}` |
+| Azure (catch-all) | `dt.da.source exists` |
+| OneAgent named (no spaces) | `log.source = {value}` |
+| OneAgent file path pattern | `log.source contains {fragment}` |
+| OneAgent by process group | `dt.process_group.detected_name contains {fragment}` |
+
+**Do not add a `% of total` column.** DQL rejects `sum(total)` in `fieldsAdd` (`PARAMETER_MUST_NOT_BE_AN_AGGREGATION`), and the `lookup` workaround (broadcast join on a constant key) introduces a second independent `fetch logs` scan that may hit the scan limit at a different point than the main query, making the percentages inaccurate. The table sorted descending by `total` already conveys relative scale.
+
+**`viewLink` column** — set `"isMarkdown": true` in `visualizationSettings.tableSettings.columns.viewLink` so Dynatrace renders the markdown link as a clickable hyperlink. Alternatively, the user can toggle the column type to Markdown in the UI.
+
+**DQL string quoting:** DQL does not allow single quotes. Use double quotes for all strings; embed literal `"` inside a double-quoted string as `\"`. The JSON payload in `concat()` must therefore use `\"` for every JSON key and string value:
+```dql
+concat("{\"version\":2,\"analysisMode\":\"logs\",\"showDqlEditor\":false,\"filterFieldQuery\":\"", filterExpr, "\"}")
+```
+
+**`if()` always requires `else:` as a named parameter** — even for the simple two-branch form:
+```dql
+// Wrong:  if(condition, trueValue, "")
+// Right:  if(condition, trueValue, else: "")
+```
+
+**Parenthesis count must match exactly:** the closing `)` tail must equal the number of `if(` calls. The error `')' isn't allowed here` means too many closing parens. Count `if(` occurrences and verify.
+
+**`no case` in DQL:** use nested `if(condition, value, else: if(...))` instead.
+
+---
+
+### Section 3 — `markdown`: Log-Powered Dashboards
+
+Combined heading (`## Log-Powered Dashboards`) and dashboard table in a single markdown section. One row per log-enabled dashboard:
+
+```
+| Dashboard | What it shows |
+|---|---|
+| [Name]({TENANT}/ui/apps/dynatrace.dashboards/dashboard/{UUID}) | One-sentence description. |
 ```
 
 ---
 
-### Block 2 — `markdown`: Log-powered dashboards (table with hyperlinks)
+### Section 4 — `markdown`: Anomaly Detection
 
-**Do NOT use a `"links"` block type here.** The `"links"` block type exists in the Launchpad UI editor and in saved launchpad JSON, but it consistently fails validation when uploading JSON via the Launchpad import interface — `blocks[N].type` reports as invalid across every item schema variant tried (cards, links, external-link, app, document, openApp, openDocument, openIntent). The `"markdown"` block type is the only type confirmed to validate successfully.
+Same content as described in the legacy launchpad Block 3 guidance — detector table with Settings deep-links, active problems subsection.
 
-Use a markdown table with hyperlinks to each dashboard:
-
-```json
-{
-  "id": "<uuid>",
-  "type": "markdown",
-  "properties": { "expanded": true },
-  "content": "| Dashboard | What it shows |\n|---|---|\n| [Name](https://{TENANT}/ui/apps/dynatrace.dashboards/dashboard/{ID}) | One-sentence description. |\n..."
-}
+Detector Settings link format:
+```
+{TENANT}/ui/apps/dynatrace.settings/settings/builtin:davis.anomaly-detectors/{objectId}
 ```
 
-One row per log-powered dashboard. Dashboard link format:
-```
-https://{TENANT}/ui/apps/dynatrace.dashboards/dashboard/{UUID}
-```
-
-The description column should say what the dashboard shows and why it's valuable in the customer's context (e.g. volume, the anomaly detector that feeds it, trace correlation rate). Keep each description to one sentence.
-
-If fewer than 2 dashboards use logs, include up to 2 additional custom (UUID) dashboards closely related to high-volume log technologies. Note in the description that they combine log data with metrics or traces for a unified view.
-
----
-
-### Block 3 — `markdown`: Anomaly Detection on Log-Monitored Infrastructure
-
-```json
-{
-  "id": "<uuid>",
-  "type": "markdown",
-  "properties": { "expanded": true },
-  "content": "<markdown string>"
-}
-```
-
-This block connects the anomaly detection story to log availability. The key message: when Davis fires a problem on infrastructure that is also streaming logs to Grail, the logs needed for root-cause analysis are already there — no separate search, no ticket to another team.
-
-The `content` string should include:
-
-**Heading:** `## Anomaly Detection on Log-Monitored Infrastructure`
-
-One orienting sentence: total number of Davis anomaly detectors configured, and the key point that several operate on entities that are actively streaming logs.
-
-A table of log-adjacent (and log-direct, if any) detectors — omit detectors with no connection to any log source. **Each detector name must be a hyperlink** using its Settings v2 objectId:
-
-```
-[Detector Name]({TENANT}/ui/apps/dynatrace.settings/settings/builtin:davis.anomaly-detectors/{objectId})
-```
-
-Get the `objectId` from the Settings API response (Step 5.1). The objectId is a long URL-safe base64 string; it works directly as a URL path segment.
-
-| Anomaly Detector | Entities Monitored | Log Sources Present |
-|---|---|---|
-| [Detector Name](detector-settings-url) | host group / entity name | technology + 7d volume |
-
-- If a detector is log-direct (alert driven by a log metric from the same extension), note it explicitly in the description.
-- Merge duplicate rows where two detectors cover the same infrastructure.
-
-**Active problems subsection** — always include this, even when empty:
-
+Active problems subsection — always include even when empty:
 ```
 ### Active Problems
-
 **No active problems** from these detectors as of {AUDIT_DATE}. When a problem opens, it will appear in the [Problems app]({TENANT}/ui/apps/dynatrace.davis.problems) with a direct link to the affected entity and its logs in Grail.
 ```
 
-If there ARE active problems (query via Step 5.2), replace the "No active problems" line with one bullet per problem:
-- `[P-XXXXXXX — Problem title]({TENANT}/ui/apps/dynatrace.davis.problems/problems/{PROBLEM_ID})` — affected entity + which log sources exist there (with 7d volumes)
-
-If no anomaly detectors are associated with log-monitored infrastructure, omit this block entirely.
-
 ---
 
-### Block 4 — `markdown`: Logs in Context
-
-```json
-{
-  "id": "<uuid>",
-  "type": "markdown",
-  "properties": { "expanded": true },
-  "content": "<markdown string>"
-}
-```
-
-This block makes the case for logs as part of unified observability — what having logs alongside traces, metrics, and Davis problems enables that a standalone log tool cannot. Write it from the data gathered during the audit, making every example specific to this tenant. Do not use generic marketing language.
-
-The `content` string should include:
-
-**Heading:** `## Logs in Context: What Unified Observability Enables`
-
-One short orienting sentence (1 line max): total log volume across all paths, number of technologies, and that all of it is in Grail alongside metrics, traces, and Davis events.
-
-Then the following sections, rendered as scannable markdown. Include only sections where the audit data actually applies — do not fabricate examples.
-
----
-
-**Section: Logs Connected to Distributed Traces** (include if Path D found any `has_trace > 0`)
-
-A brief label line (e.g. *"Log entries from the following sources carry `trace_id` — they appear inline in the trace waterfall when debugging a failing request:"*), followed by a table:
-
-| Technology | Log source (normalized) | Trace-correlated records (7d) | View in Dynatrace |
-|---|---|---|---|
-| ... | ... | ... | [Logs in service context](service logs URL) or [Logs explorer](logs app URL) |
-
-Link rules:
-- If `service_id` is available (`has_service > 0`): link text is `"{Service display name} — Logs"`, URL is the service logs deep-link:
-  ```
-  {TENANT}/ui/apps/dynatrace.services/explorer/services?perspective=performance&sidebarOpen=false&detailsId={SERVICE_ID}&detailsTab=logs
-  ```
-  Use the service's display name (from the Entities API or `getNodeName()` in DQL) as link text — not the raw entity ID. If `getNodeName()` returns null (entity may be stale or renamed), use the process group name from the audit as a fallback label.
-- If no `service_id` but `has_trace > 0`: link text is "Logs explorer", URL uses the Logs app filtered to the specific `log.source` value (URL-encode the value)
-
-One sentence below the table: what this means operationally — e.g. "No separate log search required; relevant entries surface automatically within the trace context."
-
----
-
-**Section: Extension-Managed Log Intelligence** (include if Path C returned extensions)
-
-A brief label line, then a table:
-
-| Extension | Technology | Log volume (7d) | What it surfaces | Dashboard |
-|---|---|---|---|---|
-| ... | ... | ... | one-phrase description of what the log data reveals | [Dashboard name](full URL) |
-
----
-
-**Section: Cloud Logs Alongside Cloud Metrics** (include if Path B found cloud-to-cloud sources)
-
-A brief label line, then a bullet list — one bullet per cloud log stream or group:
-
-- **[log.source label]** — [cloud resource name / Event Hub / log group] — [N] records/7d — queryable alongside [metric family] from the same resource
-
----
-
-**Section: Everything in One Query**
-
-A small table summarizing ingestion paths active in this tenant:
-
-| Ingestion path | Technologies | 7d volume (approx.) |
-|---|---|---|
-| OneAgent file-tailed | N | ~XM |
-| Cloud (Azure / AWS) | N | ~XK |
-| Extension-managed | N | ~XM |
-| OTLP | N (if present) | ~XK |
-
-Followed by one sentence: what a single DQL query across all of these enables (cross-signal correlation with traces, metrics, Davis problems) without ETL or a separate log platform.
-
----
-
-Tone: scannable, specific, technical. Every number and name comes from the audit data. No marketing language.
-
----
-
-### Block 5 — `markdown`: OpenPipeline
-
-```json
-{
-  "id": "<uuid>",
-  "type": "markdown",
-  "properties": { "expanded": true },
-  "content": "<markdown string>"
-}
-```
-
-This block explains the OpenPipeline layer — what it is, which pipelines are active, what they do, and how the extension-owned ready-made pipelines connect back to the anomaly detection story in Block 3. It gives technically-oriented viewers a clear mental model of log ingest architecture without requiring them to open the OpenPipeline UI.
-
-**Heading:** `## OpenPipeline: What Happens Between Ingest and Storage`
-
-**Introductory sentence:** Every log record in this tenant passes through Dynatrace OpenPipeline before being written to Grail. OpenPipeline handles field extraction, value masking, enrichment, and bucket routing at ingest time. Which pipeline a log lands in is determined by its ingest source — visible in every record as `dt.openpipeline.source`.
-
-**Pipeline table:** query the distinct values from the Step 1 discovery query. Each unique `dt.openpipeline.source` value represents an active pipeline. Classify each as:
-
-- **Platform (built-in)** — sources like `oneagent`, `da-azure-eventhub`, `api`, `otlp` are Dynatrace platform pipelines
-- **Ready-made (extension)** — sources beginning with `extension:` are installed by an extension and maintained by Dynatrace
-
-```
-| Pipeline | Type | `dt.openpipeline.source` | 7-day volume |
-|---|---|---|---|
-| ... | Platform (built-in) / Ready-made (extension) | `<value>` | ~XM |
-```
-
-DQL query to populate this table (reuses Step 1 results):
+### Section 5 — `dql`: Active Davis Problems (live)
 
 ```dql
-fetch logs, from:now() - Nd
-| summarize count(), by: {dt.openpipeline.source}
-| sort `count()` desc
+fetch dt.davis.problems, from:now()-7d
+| filter event.status == "ACTIVE"
+| fields event.id, event.name, event.start, dt.davis.status, affected_entity_ids
+| sort event.start desc
+| limit 20
 ```
 
-**Bucket routing:** The OpenPipeline configuration API (`/platform/openpipeline/v1/configurations/logs`) has been deprecated/migrated and is no longer queryable. Instead, retrieve the full Grail bucket list and filter to `table == "logs"` to show which log storage buckets exist and their retention periods:
+Set `"visualization": "table"`, `"showInput": true`.
 
-```bash
-curl -s "{TENANT}/platform/storage/management/v1/bucket-definitions" \
-  -H "Authorization: Api-Token {TOKEN}" | jq '[.buckets[] | select(.table == "logs") | {bucketName, displayName, retentionDays, status}]'
+---
+
+### Section 6 — `markdown`: OpenPipeline
+
+Same content as the launchpad Block 5 guidance — pipeline inventory table (with "View in Logs" links), bucket routing, ready-made pipelines explanation.
+
+---
+
+### Section 7 — `dql`: Pipeline volume (live)
+
+```dql
+fetch logs, from:now()-7d
+| summarize count = count(), by: {dt.openpipeline.source, dt.extension.name, dt.da.source}
+| sort count desc
+| limit 20
 ```
 
-Requires `storage:bucket-definitions:read`. Add a **Storage buckets** section below the pipeline table listing each log bucket by name, display name, and retention period. If no custom log buckets exist, note that all log data lands in the default Grail log bucket at standard retention — which still means all pipelines write to the same queryable store.
+---
 
-**Sub-heading:** `### Ready-Made Pipelines and the Extension Ecosystem`
+### Section 8 — `markdown`: APM Correlation
 
-Explain: the extension-sourced pipelines are ready-made — installed and maintained by Dynatrace when the extension is activated. No custom pipeline configuration is required for their log data to arrive in Grail structured and queryable. For each extension-owned pipeline, note what the pipeline is specifically parsing/structuring (draw from the technology knowledge gathered in earlier steps).
+Service-correlated sources table with both Service Explorer links and Logs Explorer links. Process-monitored-only table. Opportunity paragraph.
 
-Then make the connection to Block 3 explicit: these same extensions collect both log records AND performance metrics through parallel pipeline paths. When a Davis anomaly detector fires on an extension-monitored entity:
-- The metrics that triggered the detector arrived via the extension's metrics pipeline
-- The log records that explain the root cause arrived via the same extension's log pipeline
-- Both are in Grail, queryable together without pivoting tools
+Service logs URL format (confirmed working):
+```
+{TENANT}/ui/apps/dynatrace.services/explorer/services?perspective=performance&sidebarOpen=false&detailsId={SERVICE_ID}&detailsTab=logs&sort=healthIndicators%3Adescending
+```
 
-Name any specific extension→detector connections confirmed during the audit (e.g. SQL Server extension → lock wait metrics → EMO-MES-QA anomaly detector).
+**Important:** Verify service entity IDs are current before writing. Stale IDs return "Not found" in the Services Explorer. Query current IDs by name:
+```dql
+fetch dt.entity.service
+| filter matchesPhrase(entity.name, "{process group name fragment}")
+| fields entity.id, entity.name
+```
 
-Close with one sentence about extensibility: any new technology onboarded via a Dynatrace extension arrives with its own ready-made pipeline — ingest, parsing, and bucket assignment are handled before a custom rule is written.
+---
+
+### Section 9 — `dql`: APM correlation check (live)
+
+```dql
+fetch logs, from:now()-7d
+| filter dt.openpipeline.source == "oneagent"
+| summarize
+    total = count(),
+    has_service = countIf(isNotNull(dt.entity.service)),
+    has_trace = countIf(isNotNull(trace_id)),
+    by: {log.source, dt.process_group.detected_name}
+| filter (has_service + has_trace) > 0
+| sort total desc
+```
 
 ---
 
