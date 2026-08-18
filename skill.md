@@ -296,9 +296,11 @@ curl -s "{TENANT}/platform/document/v1/documents?type=dashboard&page-size=500" \
 Parse the `documents` array (not `results`). Collect each dashboard's `id` and `name`.
 
 - **Standard**: ID starts with `dynatrace.` or `com-dynatrace-`
-- **Custom**: ID is a UUID
+- **Custom**: ID is a full UUID (format: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`, 36 characters including dashes)
 
 Dashboard link format: `{TENANT}/ui/apps/dynatrace.dashboards/dashboard/{ID}`
+
+**Always store and use the complete `id` value verbatim.** UUID-based IDs are 36 characters. Never truncate or abbreviate them — a partial UUID (e.g. only the first 8 chars) produces a broken link.
 
 ---
 
@@ -663,10 +665,21 @@ Combined heading (`## Log-Powered Dashboards`) and dashboard table in a single m
 
 Same content as described in the legacy launchpad Block 3 guidance — detector table with Settings deep-links, active problems subsection.
 
-Detector Settings link format:
+Detector Settings link format — use the intent URL with a JSON hash fragment (the `/ui/apps/dynatrace.settings/settings/` path is broken in current Dynatrace):
 ```
-{TENANT}/ui/apps/dynatrace.settings/settings/builtin:davis.anomaly-detectors/{objectId}
+{TENANT}/ui/intent/dynatrace.settings/open_settings#{URL_ENCODED_JSON}
 ```
+Where the JSON is:
+```json
+{
+  "settings.itemId": "all-alerts",
+  "settings.initParams": {
+    "dt.settings.object_id": "{ENCODED_OBJECT_ID}",
+    "dt.settings.schema_id": "builtin:davis.anomaly-detectors"
+  }
+}
+```
+The `ENCODED_OBJECT_ID` is the opaque key returned by the Settings API in the `objectId` field (a base64-encoded entity key, not the plain UUID). Store it verbatim from the API response and embed it in the JSON above.
 
 Active problems subsection — always include even when empty:
 ```
@@ -678,15 +691,24 @@ Active problems subsection — always include even when empty:
 
 ### Section 5 — `dql`: Active Davis Problems (live)
 
+Scope this query to only the detectors listed in the section above — not all problems in the tenant. Use `dt.davis.events` (which carries `dt.settings.object_id`) rather than `dt.davis.problems`, and filter with an explicit `in()` set of the encoded object IDs collected in Step 5.1:
+
 ```dql
-fetch dt.davis.problems, from:now()-7d
+fetch dt.davis.events, from:now()-7d
 | filter event.status == "ACTIVE"
-| fields event.id, event.name, event.start, dt.davis.status, affected_entity_ids
+| filter dt.settings.schema_id == "builtin:davis.anomaly-detectors"
+| filter in(dt.settings.object_id, {
+    "ENCODED_ID_1",
+    "ENCODED_ID_2",
+    ...
+  })
+| fields event.name, event.start, dt.settings.object_id, dt.smartscape_source.id
 | sort event.start desc
-| limit 20
 ```
 
-Set `"visualization": "table"`, `"showInput": true`.
+The encoded IDs in the `in()` set are the `objectId` values from the Settings API — the same strings used in the detector deep-links above. Populate this set from those links so the query and the table stay in sync.
+
+Set `"visualization": "table"`, `"showInput": false`.
 
 ---
 
