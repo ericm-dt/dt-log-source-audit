@@ -177,3 +177,5 @@ Notebooks → Import → select `logs-inventory-notebook.json`. Note: UI import 
 dtctl apply -f logs-inventory-notebook.json -o yaml
 ```
 
+**Don't forget to click the button in the top-right that says "7 sections", and choose "Run all" to run all the live queries in the document**
+
