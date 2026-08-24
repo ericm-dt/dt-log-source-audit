@@ -69,7 +69,17 @@ Use the version 0 hash-fragment format with a full DQL query. This supports all 
 
 **filterExpr conditions must match the technology classification conditions exactly.** If they differ, the row count in the table will not match the count returned by the Logs Explorer link.
 
+**Every explicit technology branch must have a corresponding filterExpr branch.** A technology that is named in the `technology` `if()` chain but omitted from `filterExpr` will silently produce a row with no link. Before writing the query, verify that every named technology (e.g. "Sensitive Data Center", "Payment Service") appears in both chains.
+
 **Catch-all branches must be made explicit.** The catch-all Azure branch relies on ordering; rewrite it as an explicit condition for filterExpr: `isNotNull(dt.da.source) AND isNull(log.source)`.
+
+**Process group catch-all — use a dynamic filterExpr.** When the technology name was derived from `dt.process_group.detected_name`, the field value at that point in the query *is* the process group name, so a dynamic filter can be built from it. Add this as the final catch-all branch in the filterExpr chain (before the empty-string else):
+
+```dql
+else: if(technology != "Other", concat("matchesPhrase(dt.process_group.detected_name, \\\"", technology, "\\\")"), else: "")
+```
+
+This gives every process-group-classified row a working Logs Explorer link without requiring an explicit branch per process group.
 
 **DQL null semantics — do not use `NOT (field == value OR ...)`** for records that may have a null field. `NOT (null == "X")` evaluates to null in DQL, silently excluding those records. Use `isNull(field)` or `NOT in(field, {...})` instead.
 
