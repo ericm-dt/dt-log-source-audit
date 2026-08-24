@@ -16,6 +16,21 @@ An offline inventory for internal/analyst use. Includes all technologies sending
 **Output B — `logs-inventory-notebook.json`**
 A customer-facing Dynatrace Notebook that showcases what is working. Positive framing only — no gaps. Deployed via `dtctl apply` or imported through the Dynatrace UI.
 
+## Installation
+
+Claude Code loads skills from `~/.claude/skills/`. Clone this repository into that directory:
+
+```bash
+git clone https://github.com/your-org/dt-log-source-audit ~/.claude/skills/dt-log-source-audit
+```
+
+The directory name (`dt-log-source-audit`) becomes the slash command name. After cloning, `/dt-log-source-audit` is immediately available in any Claude Code session — no restart required.
+
+To update the skill later:
+```bash
+cd ~/.claude/skills/dt-log-source-audit && git pull
+```
+
 ## Prerequisites
 
 ### 1. Install dynatrace-for-ai tooling
