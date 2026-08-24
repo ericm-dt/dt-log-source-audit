@@ -24,7 +24,7 @@ Collect all pipeline configuration and volume data before writing either output 
 |---|---|---|
 | `processing.processors[]` | Processing | DQL transforms, field adds/renames/removes, sampling, Davis event generation |
 | `smartscapeNodeExtraction.processors[]` | Entity Extraction | Creates Smartscape entity nodes from log attributes |
-| `smartscapeEdgeExtraction.processors[]` | Topology Edge Extraction | Creates relationship edges between Smartscape entities (network topology, belongs_to). Present in SNMP, Cisco, and definity pipelines |
+| `smartscapeEdgeExtraction.processors[]` | Topology Edge Extraction | Creates relationship edges between Smartscape entities (network topology, belongs_to). Present in network and integration pipelines (e.g. SNMP, network device extensions) |
 | `storage.processors[]` | Storage | Bucket assignment — routes records to a named Grail bucket |
 | `metricExtraction.processors[]` | Metric Extraction | Emits a metric key computed from log content |
 | `dataExtraction.processors[]` | Data Extraction | Extracts structured data fields |
@@ -43,9 +43,9 @@ Required scope: `settings:objects:read`. The `-A` flag returns a structured JSON
 - `value.displayName` — the user-friendly name shown in the OpenPipeline UI
 - `value.storage.processors[]` — storage stage processors; look for type `bucketAssignment` to find which Grail bucket(s) the pipeline routes to. If absent, the pipeline uses `default_logs`.
 - `value.processing.processors[]` — processing stage processors. Record the `type` field for each: `dql`, `fieldsAdd`, `fieldsRename`, `fieldsRemove`, `metricExtraction`, `davisEvent`, `noSampling`.
-- `value.smartscapeEdgeExtraction.processors[]` — topology edge extraction; present in network/integration pipelines (SNMP, Cisco, definity).
+- `value.smartscapeEdgeExtraction.processors[]` — topology edge extraction; present in network and integration pipelines.
 
-For each pipeline, build a **processor summary**: comma-separate the type names in stage order (processing stage first, then storage stage). For `metricExtraction` entries, also record the emitted metric key. Example: `"dql, fieldsAdd, metricExtraction (sql-server.locks.waitTime.count), bucketAssignment"`.
+For each pipeline, build a **processor summary**: comma-separate the type names in stage order (processing stage first, then storage stage). For `metricExtraction` entries, also record the emitted metric key. Example: `"dql, fieldsAdd, metricExtraction ({metric.key}), bucketAssignment"`.
 
 **The built-in `logs:default` pipeline never appears in this API — add it manually as Built-in type with bucket `default_logs`.** Custom pipelines visible in the UI but missing here are manually-created; note their ID cannot be retrieved programmatically.
 
@@ -95,7 +95,7 @@ Group results by pipeline to get the list of sources flowing through each.
 Use the `filterFieldQuery` format with the `in()` operator on the `dt.openpipeline.pipelines` array field:
 
 ```
-filterFieldQuery: dt.openpipeline.pipelines in ("logs:extension.sql-server-logs")
+filterFieldQuery: dt.openpipeline.pipelines in ("logs:{pipeline-id}")
 ```
 
 Full link format (version 2 deeplink, URL-encoded JSON hash):
@@ -104,5 +104,5 @@ Full link format (version 2 deeplink, URL-encoded JSON hash):
 ```
 where the JSON is:
 ```json
-{"version":2,"analysisMode":"logs","showDqlEditor":false,"filterFieldQuery":"dt.openpipeline.pipelines in (\"<pipeline-id>\")"}
+{"version":2,"analysisMode":"logs","showDqlEditor":false,"filterFieldQuery":"dt.openpipeline.pipelines in (\"logs:{pipeline-id}\")"}
 ```

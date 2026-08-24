@@ -23,8 +23,8 @@ fetch logs, from:now()-7d
     else: if(contains(dt.openpipeline.source, "extension:"), replaceString(dt.openpipeline.source, "extension:", ""),
     else: null))
 | fieldsAdd technology = if(
-    _ext == "com.dynatrace.extension.sql-server", "SQL Server",
-  else: if(_ext == "com.dynatrace.extension.sql-oracle", "Oracle Database",
+    _ext == "com.dynatrace.extension.{ext-id-a}", "Technology A",
+  else: if(_ext == "com.dynatrace.extension.{ext-id-b}", "Technology B",
   // ... one branch per technology discovered in Step 1 ...
   else: if(isNotNull(dt.da.source) AND isNull(log.source), "Azure (Unclassified)",
   else: if(isNotNull(dt.process_group.detected_name), dt.process_group.detected_name,
@@ -33,7 +33,7 @@ fetch logs, from:now()-7d
 | summarize total = sum(count), by: {technology, ingestPath = dt.openpipeline.source}
 | sort total desc
 | limit 40
-| fieldsAdd filterExpr = if(technology == "SQL Server", "dt.openpipeline.source == \\\"extension:com.dynatrace.extension.sql-server\\\"",
+| fieldsAdd filterExpr = if(technology == "Technology A", "dt.openpipeline.source == \\\"extension:com.dynatrace.extension.{ext-id-a}\\\"",
   // ... one branch per technology ...
   else: "")
 | fieldsAdd encodedJson = encodeUrl(concat("{\"version\":0,\"data\":{\"queryConfig\":{\"query\":\"fetch logs | filter ", filterExpr, "\"},\"showDqlEditor\":true}}"))
@@ -42,7 +42,7 @@ fetch logs, from:now()-7d
 | fields technology, ingestPath, total, viewLink
 ```
 
-**`ingestPath` is `dt.openpipeline.source` — use it directly without remapping.** The raw source value (`extension:com.dynatrace.extension.sql-server`, `OneAgent`, `azure-event-hub`, etc.) is the precise, verifiable collection path.
+**`ingestPath` is `dt.openpipeline.source` — use it directly without remapping.** The raw source value (e.g. `extension:com.dynatrace.extension.{ext-id}`, `OneAgent`, `azure-event-hub`) is the precise, verifiable collection path.
 
 ---
 
@@ -58,9 +58,9 @@ Use the version 0 hash-fragment format with a full DQL query. This supports all 
 
 **`\\\"` produces `\"` in DQL output.** Use `\\\"` wherever you need a JSON-escaped quote inside the filterExpr value:
 ```dql
-"matchesPhrase(log.source, \\\"wls_\\\")"
-// DQL string value: matchesPhrase(log.source, \"wls_\")
-// Embeds cleanly in JSON: {"query":"... | filter matchesPhrase(log.source, \"wls_\")"}
+"matchesPhrase(log.source, \\\"app_service\\\")"
+// DQL string value: matchesPhrase(log.source, \"app_service\")
+// Embeds cleanly in JSON: {"query":"... | filter matchesPhrase(log.source, \"app_service\")"}
 ```
 
 ---
@@ -171,7 +171,7 @@ Key points:
 - `dedup event.id` collapses rows when a problem had multiple events (one problem → one row)
 - `problemLink` uses `display_id` as link text, `event.id` (Grail internal ID like `9185406769873607582_1787155200000V2`) in the URL path — NOT `display_id`
 - URL path is `/problem/` (singular), not `/problems/` (plural)
-- Replace `{TENANT_DOMAIN}` with the literal tenant hostname (e.g. `puc26036.apps.dynatrace.com`)
+- Replace `{TENANT_DOMAIN}` with the literal tenant hostname from the configured tenant URL
 - The `objectId` values in the `in()` set are the same strings used in the Section 5 detector deep-links — populate from Step 5.1 results for tiers 1, 2, 3 only
 
 ### `visualizationSettings` for the problems table

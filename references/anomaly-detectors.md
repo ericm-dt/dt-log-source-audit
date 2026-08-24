@@ -12,7 +12,7 @@ The detector's DQL query expression (`value.analyzer.input[key="query.expression
 
 The detector monitors a metric that originates from log data. Check both sub-paths:
 
-**a. Extension metric** — the metric key matches an extension's metric namespace. Extension metrics follow the pattern `ext:<extension_short_id>.*` (e.g. `ext:sql_server.locks.waitTime.count`) OR use the extension's registered metric prefix (e.g. `com.dynatrace.extension.*`). Cross-reference against the OpenPipeline source inventory from Step 1: if the extension producing this metric also appears in `dt.openpipeline.source` as `extension:com.dynatrace.extension.<id>`, the metric and the log records come from the same collection agent.
+**a. Extension metric** — the metric key matches an extension's metric namespace. Extension metrics follow the pattern `ext:<extension_short_id>.*` (e.g. `ext:{extension_id}.{metric_name}`) OR use the extension's registered metric prefix (e.g. `com.dynatrace.extension.*`). Cross-reference against the OpenPipeline source inventory from Step 1: if the extension producing this metric also appears in `dt.openpipeline.source` as `extension:com.dynatrace.extension.<id>`, the metric and the log records come from the same collection agent.
 
 **b. OpenPipeline metric extraction** — the metric key appears in the metric extraction lookup table built in Step 6.3. If it does, the detector is monitoring a metric that Dynatrace computed directly from log content in a named pipeline. This is equally strong to an extension metric.
 

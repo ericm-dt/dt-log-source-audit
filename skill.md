@@ -22,23 +22,39 @@ Use when the user invokes `/dt-log-source-audit` or asks to audit log sources, f
 
 All operations in this skill run through either the Dynatrace MCP server or `dtctl`. Both tools read credentials from `DT_ENVIRONMENT` and `DT_PLATFORM_TOKEN` — the same environment variables resolved in Step 0. There is no separate token for each tool.
 
-The token must carry these scopes:
+The following scopes were used in the last confirmed successful run (some marked as exploratory may not be exercised by every tenant):
 
 | Scope | Why it's needed | Step |
 |---|---|---|
 | `storage:logs:read` | DQL log queries (`fetch logs`) | Steps 1 & 2 |
-| `storage:events:read` | DQL problem queries (`fetch events`) | Step 5.2 |
+| `storage:events:read` | DQL problem/event queries (`fetch dt.davis.problems`, `fetch dt.davis.events`) | Step 5.2 |
+| `storage:entities:read` | DQL entity queries (`fetch dt.entity.service`) for service name resolution | Step 1 Path D |
+| `storage:smartscape:read` | Smartscape entity reads (used by some MCP entity tools) | Step 1 Path D |
+| `storage:bucket-definitions:read` | Grail bucket list with retention periods | Step 6.2 |
+| `storage:buckets:read` | Bucket read access (required alongside `bucket-definitions:read` in some tenants) | Step 6.2 |
+| `storage:system:read` | System-level storage reads (required by some DQL execution paths) | Steps 1–6 |
+| `storage:files:read` | File reads from Grail storage | Steps 1–6 |
 | `document:documents:read` | List dashboards and read their tile content | Steps 3 & 4 |
 | `settings:objects:read` | Anomaly detectors and OpenPipeline pipeline configs | Steps 5.1 & 6.1 |
-| `storage:bucket-definitions:read` | Grail bucket list with retention periods | Step 6.2 |
-
-**Optional:**
-
-| Scope | What it unlocks |
-|---|---|
-| `openpipeline:configurations:read` | Full pipeline config including routing rules and parsing stages |
+| `openpipeline:configurations:read` | Full pipeline config including routing rules and parsing stages | Step 6.1 |
+| `extensions:definitions:read` | Read extension definitions (used for extension classification and metadata) | Step 2 |
+| `extensions:configurations:read` | Read extension configurations (used for active extension inventory) | Step 2 |
+| `mcp-gateway:servers:invoke` | Invoke Dynatrace MCP server tools (required if using MCP execution path) | All MCP steps |
+| `mcp-gateway:servers:read` | List available MCP servers | All MCP steps |
 
 All scopes are IAM scopes set via policy statements in **Access Management → Policies**, then assigned to the token. `dtctl` handles classic-domain vs. platform-domain routing automatically — you do not need to derive or manage `{CLASSIC_ENV}` URLs manually.
+
+---
+
+## Data sourcing — critical rule
+
+**All audit data must come from live API calls and DQL queries in Steps 1–7. Never use existing files as data sources.**
+
+- `se-logs-summary-internal.md` and `logs-inventory-notebook.json` are **outputs** — if they exist in the working directory from a prior run, they will be overwritten. Do not read them.
+- Do not read `.md` or `.json` files from adjacent directories (sibling tenant directories, archive directories, example directories). Every tenant has different data — output from a prior run on any other tenant will contaminate the results.
+- Do not use memory of prior audit runs as a substitute for calling the API. Always query the target tenant fresh.
+
+The only files this skill reads are its own `skill.md` and `references/` files.
 
 ---
 
@@ -46,15 +62,28 @@ All scopes are IAM scopes set via policy statements in **Access Management → P
 
 ### Step 0 — Resolve credentials
 
-Resolve the tenant URL and API token in this priority order:
+Resolve the tenant URL in this priority order:
 
 1. `--tenant` / `--token` command-line arguments
-2. Environment variables `DT_ENVIRONMENT` and `DT_PLATFORM_TOKEN` (standard Dynatrace convention)
-3. Ask the user to provide them
+2. Environment variables `DT_ENVIRONMENT` and `DT_PLATFORM_TOKEN`
+3. Active dtctl context — run `dtctl ctx current` to get the context name, then `dtctl ctx describe <name>` to read the environment URL from it
+4. Ask the user to provide the tenant URL
 
 Strip any trailing slash from the tenant URL before use.
 
-Both the MCP server and `dtctl` read `DT_ENVIRONMENT` and `DT_PLATFORM_TOKEN` directly — no additional configuration is needed once these are set. If the user has multiple dtctl contexts configured, they can pass `--context <name>` to target a specific tenant; otherwise dtctl uses the active context or the env vars.
+If the tenant URL was resolved from the active dtctl context (option 3), the context check below is automatically satisfied — no further verification needed. If resolved from another source, verify the dtctl context matches.
+
+**Verify that `dtctl ctx` shows the correct tenant before running any commands.** `dtctl` maintains its own context store independently of `DT_ENVIRONMENT` — the stored context takes precedence over env vars. If the wrong context is active, every `dtctl` command silently queries the wrong tenant while MCP/DQL tools use the correct credentials, producing mixed output with no error or warning.
+
+**Recommended setup:** Place a `.dtctl.yaml` in each tenant's working directory specifying the context for that tenant. `dtctl` searches for this file upward from the current directory on every invocation, so the correct context is selected automatically with no global state changes.
+
+Run this check after resolving credentials:
+
+```bash
+dtctl ctx
+```
+
+If the `CURRENT` row URL matches the target tenant, proceed. If not, the working directory config is missing or incorrect — ask the user to fix it before continuing. Do not attempt to switch the global context or proceed with mismatched credentials.
 
 ---
 
@@ -299,7 +328,7 @@ Use `_ext` in all extension classification conditions. For filterExpr, use `dt.o
   - **File path parsing**: extract signals from directory names and filenames:
     - Well-known OS paths: `/var/log/audit/`, `/var/log/secure`, `/var/log/messages`, `C:\Windows\`, `C:\inetpub\`
     - Application directories: `oracle`, `weblogic`, `mssql`, `iis`, `apache`, `tomcat`, `mysql`, `postgres`
-    - Product-specific filenames: `ERRORLOG` in `MSSQL*` → SQL Server; `CVD.log` → Commvault; `snowagent.log` → Snow Software
+    - Product-specific filenames: look up unfamiliar filenames against the process group name to identify the product (e.g. `ERRORLOG` under an `MSSQL*` directory identifies the database engine by its known log file convention)
 
 **6. Normalization** — strip rotating-file suffixes before grouping: trailing digits, `#` placeholders, and date stamps (`YYYY-MM-DD`, `_N_N`).
 
@@ -532,7 +561,7 @@ Grouped by category. Note these may be metric-only or not yet onboarded to log s
 
 The audience is a **prospective customer who has just run a POC with Dynatrace**. This is a showcase of what is working. **Do not mention gaps, missing dashboards, or coverage opportunities.** Those belong in the offline document.
 
-**Construct this file entirely from the JSON templates and audit data collected in the steps above.** Do not read from any `archive/`, `examples/`, or previously generated notebook files in the working directory.
+**Construct this file entirely from the JSON templates and audit data collected in the steps above.** Do not read from any existing files in the working directory or adjacent directories — this includes `archive/`, `examples/`, prior-run `logs-inventory-notebook.json` files, and prior-run `se-logs-summary-internal.md` files from other tenants. All entity IDs, detector names, volume figures, and pipeline configs must come from live API calls on the target tenant.
 
 ### Deployment
 
