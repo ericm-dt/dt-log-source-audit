@@ -1,0 +1,10 @@
+# Generated skill outputs
+se-logs-summary-internal.md
+logs-inventory-notebook.json
+
+# Tenant credentials
+.dtctl.yaml
+.claude/settings.local.json
+
+# macOS
+.DS_Store
