@@ -462,7 +462,9 @@ Structure:
 > **INTERNAL USE ONLY** — This document is intended for Dynatrace SE and pre-sales use. It contains gap analysis, coverage opportunities, and internal notes that are not appropriate for direct customer distribution.
 
 # {Tenant} — Dynatrace Log Source Audit
-(query date, N-day lookback, scan limit note if applicable)
+*Generated: YYYY-MM-DD HH:MM UTC · N-day lookback*
+
+(scan limit note if applicable)
 
 Opening note: explain all five ingestion/visibility contexts:
 - File-tailed / cloud-forwarded (log.source populated)

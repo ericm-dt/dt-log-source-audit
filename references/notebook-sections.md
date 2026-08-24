@@ -69,6 +69,14 @@ Include a link to the tenant's Log Usage Dashboard:
 
 Place this as a single sentence at the end of the intro paragraph, e.g.: *"For live usage data, see the [Log Usage Dashboard]({link})."*
 
+Include a generated timestamp on its own line below the intro paragraph:
+
+```
+*Generated: YYYY-MM-DD HH:MM UTC · N-day lookback*
+```
+
+Use the actual current date and time (UTC) and the lookback window used for the audit.
+
 ---
 
 ## Section 2 — `dql`: Technology table with volume, %, and Logs Explorer links
