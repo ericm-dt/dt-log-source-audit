@@ -164,8 +164,39 @@ Start claude code from the directory you created for the tenant.
 
 Both output files are written to the current working directory. If they already exist from a prior run, they are overwritten.
 
-- `se-logs-summary-internal.md` — internal inventory, human-readable markdown
-- `logs-inventory-notebook.json` — Dynatrace Notebook JSON, ready to deploy
+### `se-logs-summary-internal.md` — internal inventory
+
+Offline markdown document for SE/analyst use. Contains gap analysis and internal notes — not for direct customer distribution.
+
+- **Extension-Generated Logs** — logs written directly by Dynatrace extensions; ingestion and dashboards are managed by the extension as a unit
+- **OTLP-Ingested Logs** — logs from OTel-instrumented services pushed via the OTLP endpoint; service and trace correlation noted
+- **OneAgent File-Tailed Log Sources** — one subsection per technology, with log source paths and record counts
+- **Cloud-to-Cloud Forwarded Log Sources** — organized by cloud platform (AWS / Azure / GCP); uses CloudWatch log group, Event Hub namespace, etc. as identifiers
+- **Generic Log Ingest API Sources** — residual logs pushed via `/api/v2/logs/ingest` with no other origin marker
+- **Summary** — bullet list of all technology categories found across all ingestion paths
+- **OpenPipeline Configuration** — one row per pipeline; includes bucket assignments, retention periods, and any metric extraction keys
+- **Anomaly Detector Classification** — detectors grouped into tiers: log-direct, log-derived metric, log-adjacent, and no log connection
+- **Dashboard Coverage Cross-Reference**
+  - *Extension-Managed Technologies* — extension → dashboard mapping
+  - *OTLP-Ingested Services* — already visible in APM/trace context; no dedicated log dashboard needed
+  - *Technologies WITH Dashboards* — file-tailed sources that have a matching dashboard
+  - *APM-Correlated Log Sources* — file-tailed sources linked to a service or trace; already accessible in APM context
+  - *Coverage Gaps* — file-tailed technologies with no dashboard, not APM-correlated, not OTLP, and not extension-managed
+  - *Dashboards Without Matching Log Sources* — may be metric-only or not yet onboarded to log shipping
+
+### `logs-inventory-notebook.json` — customer-facing notebook
+
+Seven-section Dynatrace Notebook. Positive framing only — gaps and internal notes stay in the internal document.
+
+| # | Type | Content |
+|---|---|---|
+| 1 | Markdown | Intro paragraph, Log Usage Dashboard link, and generated timestamp |
+| 2 | Live DQL | Technology table — collection path, record count, and Explore link per technology |
+| 3 | Markdown | APM Correlation — log sources linked to a monitored service or distributed trace |
+| 4 | Markdown | Log-Powered Dashboards — dashboards that query logs directly, with descriptions and links |
+| 5 | Markdown | Anomaly Detection — detectors powered by log data (direct, derived metric, or log-adjacent), plus active problems callout |
+| 6 | Live DQL | Recent Davis Problems from log-connected detectors |
+| 7 | Markdown | OpenPipeline Configuration — pipeline table with ingest sources, volume, and bucket assignments |
 
 ### Deploying the notebook
 
